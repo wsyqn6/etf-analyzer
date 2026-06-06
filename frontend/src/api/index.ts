@@ -8,6 +8,7 @@ export interface ETF {
   management_fee: number
   custody_fee: number
   creation_amount: number
+  scale: number
   listed_date: string
   issuer: string
   asset_type: string

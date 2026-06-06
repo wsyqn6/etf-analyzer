@@ -31,7 +31,7 @@ func NewPriceHandler(db *sql.DB) *PriceHandler {
 
 func (h *PriceHandler) Get(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "code")
-	rows, err := h.db.Query("SELECT id, etf_code, trade_date, open, high, low, close, volume, turnover, nav FROM prices WHERE etf_code = ? ORDER BY trade_date DESC LIMIT 100", code)
+	rows, err := h.db.Query("SELECT id, etf_code, trade_date, open, high, low, close, volume, turnover, COALESCE(nav,0) FROM prices WHERE etf_code = ? ORDER BY trade_date DESC LIMIT 100", code)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

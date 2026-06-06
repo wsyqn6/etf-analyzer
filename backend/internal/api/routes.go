@@ -37,4 +37,8 @@ func RegisterRoutes(r *chi.Mux, db *sql.DB) {
 
 	fetchHandler := NewFetchHandler(db)
 	r.Post("/api/fetch/etfs", fetchHandler.FetchETFs)
+	r.Post("/api/fetch/prices", fetchHandler.FetchPrices)
+	r.Post("/api/fetch/prices/{code}", fetchHandler.FetchPrices)
+	r.Post("/api/fetch/index", fetchHandler.FetchIndex)
+	r.Post("/api/fetch/index/{code}", fetchHandler.FetchIndex)
 }
