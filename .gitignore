@@ -1,0 +1,34 @@
+# Go
+*.exe
+*.exe~
+
+
+
+
+# Vue / Node
+node_modules/
+dist/
+dist-srv/
+*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Data (keep directory, ignore contents)
+data/*
+!data/.gitkeep
+
+# SQLite database files
+*.db
+*.sqlite
+*.sqlite3
