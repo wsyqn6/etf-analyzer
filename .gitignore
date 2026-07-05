@@ -32,3 +32,6 @@ data/*
 *.db
 *.sqlite
 *.sqlite3
+
+# Docs
+docs/superpowers/

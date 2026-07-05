@@ -12,6 +12,7 @@ export interface ETF {
   listed_date: string
   issuer: string
   asset_type: string
+  latest_price: number
 }
 
 export interface Price {

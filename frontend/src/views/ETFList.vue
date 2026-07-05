@@ -169,9 +169,8 @@ onMounted(async () => {
                 <DollarSignIcon class="w-4 h-4" /> 费率 <ArrowUpDownIcon class="w-4 h-4" />
               </div>
             </th>
-            <th class="px-6 py-4 text-left text-sm font-semibold text-text-secondary">管理费</th>
-            <th class="px-6 py-4 text-left text-sm font-semibold text-text-secondary">托管费</th>
             <th class="px-6 py-4 text-left text-sm font-semibold text-text-secondary">发行商</th>
+            <th class="px-6 py-4 text-right text-sm font-semibold text-text-secondary">当前价格</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-border">
@@ -190,10 +189,14 @@ onMounted(async () => {
                 <TrendingUpIcon class="w-3 h-3" />
                 {{ formatFee(etf.fee_ratio) }}
               </span>
+              <div class="mt-1 text-xs text-text-secondary">
+                管{{ formatFee(etf.management_fee) }} / 托{{ formatFee(etf.custody_fee) }}
+              </div>
             </td>
-            <td class="px-6 py-4 text-text-secondary">{{ formatFee(etf.management_fee) }}</td>
-            <td class="px-6 py-4 text-text-secondary">{{ formatFee(etf.custody_fee) }}</td>
             <td class="px-6 py-4 text-text-secondary">{{ etf.issuer }}</td>
+            <td class="px-6 py-4 text-right font-mono font-medium text-text">
+              {{ etf.latest_price > 0 ? etf.latest_price.toFixed(2) : '--' }}
+            </td>
           </tr>
         </tbody>
       </table>
