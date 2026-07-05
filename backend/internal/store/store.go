@@ -2,7 +2,9 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"log/slog"
+	"time"
 )
 
 func InitDB(db *sql.DB) error {
@@ -16,7 +18,6 @@ func InitDB(db *sql.DB) error {
 		fee_ratio REAL,
 		management_fee REAL,
 		custody_fee REAL,
-		creation_amount REAL,
 		scale REAL,
 		listed_date TEXT,
 		issuer TEXT,
@@ -122,4 +123,50 @@ func UpdateFetchMeta(db *sql.DB, dataType, status string) {
 	if err != nil {
 		slog.Error("failed to update fetch_meta", "type", dataType, "error", err)
 	}
+}
+
+func UpdateFetchMetaWithCount(db *sql.DB, dataType, status string, count int) {
+	_, err := db.Exec(`
+		INSERT OR REPLACE INTO fetch_meta (data_type, last_fetched, record_count, status)
+		VALUES (?, CURRENT_TIMESTAMP, ?, ?)
+	`, dataType, count, status)
+	if err != nil {
+		slog.Error("failed to update fetch_meta", "type", dataType, "error", err)
+	}
+}
+
+func GetFetchMeta(db *sql.DB, dataType string) (string, int, string) {
+	var lastFetched string
+	var recordCount int
+	var status string
+	err := db.QueryRow("SELECT last_fetched, record_count, status FROM fetch_meta WHERE data_type = ?", dataType).
+		Scan(&lastFetched, &recordCount, &status)
+	if err != nil {
+		return "", 0, ""
+	}
+	return lastFetched, recordCount, status
+}
+
+func GetIncrementalDays(db *sql.DB, tableName, dateColumn string, defaultDays int) int {
+	var lastDate string
+	err := db.QueryRow(fmt.Sprintf("SELECT MAX(%s) FROM %s", dateColumn, tableName)).Scan(&lastDate)
+	if err != nil || lastDate == "" {
+		return defaultDays
+	}
+
+	last, err := time.Parse("2006-01-02", lastDate)
+	if err != nil {
+		return defaultDays
+	}
+
+	now := time.Now()
+	if now.Hour() < 15 {
+		now = now.AddDate(0, 0, -1)
+	}
+
+	days := int(now.Sub(last).Hours() / 24)
+	if days <= 0 {
+		return 1
+	}
+	return days + 2
 }
