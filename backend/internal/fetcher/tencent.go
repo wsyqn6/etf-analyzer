@@ -1,6 +1,7 @@
 package fetcher
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,8 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/text/encoding/simplifiedchinese"
-	"golang.org/x/text/transform"
+	"github.com/wsyqn6/etf-analyzer/internal/store"
 )
 
 type TencentFetcher struct {
@@ -40,17 +40,17 @@ func isETFCode(code string) bool {
 }
 
 var etfFundTypes = map[string]string{
-	"指数型-股票":     "股票",
-	"指数型-海外股票":   "跨境",
-	"指数型-固收":     "债券",
-	"指数型-其他":     "其他",
-	"QDII-普通股票":   "跨境",
-	"QDII-混合偏股":   "跨境",
-	"QDII-混合灵活":   "跨境",
-	"QDII-商品":     "跨境",
-	"QDII-FOF":    "跨境",
-	"商品":         "商品",
-	"货币型-普通货币":   "货币",
+	"指数型-股票":    "股票",
+	"指数型-海外股票":  "跨境",
+	"指数型-固收":    "债券",
+	"指数型-其他":    "其他",
+	"QDII-普通股票": "跨境",
+	"QDII-混合偏股": "跨境",
+	"QDII-混合灵活": "跨境",
+	"QDII-商品":   "跨境",
+	"QDII-FOF":  "跨境",
+	"商品":        "商品",
+	"货币型-普通货币":  "货币",
 }
 
 func isETFType(fundType string) bool {
@@ -58,8 +58,8 @@ func isETFType(fundType string) bool {
 	return ok
 }
 
-func (f *TencentFetcher) fetchUTF8(url string) ([]byte, error) {
-	req, _ := http.NewRequest("GET", url, nil)
+func (f *TencentFetcher) fetchUTF8(ctx context.Context, url string) ([]byte, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 	resp, err := f.client.Do(req)
 	if err != nil {
@@ -67,18 +67,6 @@ func (f *TencentFetcher) fetchUTF8(url string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	return io.ReadAll(resp.Body)
-}
-
-func (f *TencentFetcher) fetchGBK(url string) ([]byte, error) {
-	req, _ := http.NewRequest("GET", url, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	reader := transform.NewReader(resp.Body, simplifiedchinese.GBK.NewDecoder())
-	return io.ReadAll(reader)
 }
 
 func tencentCode(code string) string {
@@ -89,13 +77,7 @@ func tencentCode(code string) string {
 }
 
 func (f *TencentFetcher) saveETF(code, name, assetType string) {
-	var existingName string
-	err := f.db.QueryRow("SELECT name FROM etfs WHERE code = ?", code).Scan(&existingName)
-	if err == nil && existingName != "" {
-		return
-	}
-
-	_, err = f.db.Exec(`
+	_, err := f.db.Exec(`
 		INSERT OR REPLACE INTO etfs (code, name, asset_type, updated_at)
 		VALUES (?, ?, ?, CURRENT_TIMESTAMP)
 	`, code, name, assetType)
@@ -104,23 +86,27 @@ func (f *TencentFetcher) saveETF(code, name, assetType string) {
 	}
 }
 
-func parseTencentQuote(raw string) []string {
-	start := strings.Index(raw, "\"")
-	if start == -1 {
-		return nil
-	}
-	raw = raw[start+1:]
-	end := strings.LastIndex(raw, "\"")
-	if end == -1 {
-		return nil
-	}
-	raw = raw[:end]
-	return strings.Split(raw, "~")
-}
+func (f *TencentFetcher) FetchETFList(ctx context.Context, force bool) error {
+	if !force {
+		lastFetched, _, _ := store.GetFetchMeta(f.db, "etf_list")
+		if lastFetched != "" {
+			last, err := time.Parse("2006-01-02 15:04:05", lastFetched)
+			if err == nil && time.Since(last).Hours() < 168 {
+				slog.Info("ETF list recently fetched, skipping", "last_fetched", lastFetched)
+				return nil
+			}
+		}
 
-func (f *TencentFetcher) FetchETFList() error {
+		var count int
+		err := f.db.QueryRow("SELECT COUNT(*) FROM etfs").Scan(&count)
+		if err == nil && count > 0 {
+			slog.Info("ETF list already exists, skipping", "count", count)
+			return nil
+		}
+	}
+
 	slog.Info("fetching ETF list from fundcode_search.js")
-	body, err := f.fetchUTF8("https://fund.eastmoney.com/js/fundcode_search.js")
+	body, err := f.fetchUTF8(ctx, "https://fund.eastmoney.com/js/fundcode_search.js")
 	if err != nil {
 		return fmt.Errorf("fetch fund codes: %w", err)
 	}
@@ -150,19 +136,15 @@ func (f *TencentFetcher) FetchETFList() error {
 	return nil
 }
 
-func klinePeriod(days int) string {
-	if days <= 100 {
-		return "day"
+func (f *TencentFetcher) FetchKLine(ctx context.Context, code string, days int, incremental bool) error {
+	if incremental {
+		days = store.GetIncrementalDays(f.db, "prices", "trade_date", days)
 	}
-	return "day"
-}
-
-func (f *TencentFetcher) FetchKLine(code string, days int) error {
 	tcode := tencentCode(code)
-	url := fmt.Sprintf("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,%s,,,%d,qfq",
-		tcode, klinePeriod(days), days)
+	url := fmt.Sprintf("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,day,,,%d,qfq",
+		tcode, days)
 
-	body, err := f.fetchUTF8(url)
+	body, err := f.fetchUTF8(ctx, url)
 	if err != nil {
 		return fmt.Errorf("fetch kline: %w", err)
 	}
@@ -202,8 +184,24 @@ func (f *TencentFetcher) FetchKLine(code string, days int) error {
 	return nil
 }
 
+func validateKLineData(tradeDate string, open, high, low, close float64, volume int64) bool {
+	if tradeDate == "" || len(tradeDate) != 10 {
+		return false
+	}
+	if close < 0 || open < 0 || high < 0 || low < 0 {
+		return false
+	}
+	if high < low || high < open || high < close {
+		return false
+	}
+	if volume < 0 {
+		return false
+	}
+	return true
+}
+
 func (f *TencentFetcher) saveKLine(code string, row []interface{}) {
-	if len(row) < 6 {
+	if len(row) < 7 {
 		return
 	}
 
@@ -216,7 +214,13 @@ func (f *TencentFetcher) saveKLine(code string, row []interface{}) {
 	volumeFloat, _ := strconv.ParseFloat(volumeStr, 64)
 	volume := int64(volumeFloat)
 
-	turnover := float64(volume) * close * 100.0
+	turnoverStr := fmt.Sprintf("%v", row[6])
+	turnover, _ := strconv.ParseFloat(turnoverStr, 64)
+
+	if !validateKLineData(tradeDate, open, high, low, close, volume) {
+		slog.Warn("invalid K-line data, skipping", "code", code, "date", tradeDate)
+		return
+	}
 
 	_, err := f.db.Exec(`
 		INSERT OR REPLACE INTO prices (etf_code, trade_date, open, high, low, close, volume, turnover, updated_at)
@@ -237,12 +241,15 @@ func indexTencentCode(code string) string {
 	return "sh" + code
 }
 
-func (f *TencentFetcher) FetchIndexKLine(code string, days int) error {
+func (f *TencentFetcher) FetchIndexKLine(ctx context.Context, code string, days int, incremental bool) error {
+	if incremental {
+		days = store.GetIncrementalDays(f.db, "index_data", "trade_date", days)
+	}
 	tcode := indexTencentCode(code)
-	url := fmt.Sprintf("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,%s,,,%d,qfq",
-		tcode, klinePeriod(days), days)
+	url := fmt.Sprintf("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=%s,day,,,%d,qfq",
+		tcode, days)
 
-	body, err := f.fetchUTF8(url)
+	body, err := f.fetchUTF8(ctx, url)
 	if err != nil {
 		return fmt.Errorf("fetch index kline: %w", err)
 	}
@@ -293,36 +300,22 @@ func (f *TencentFetcher) saveIndexKLine(code string, row []interface{}) {
 	high, _ := strconv.ParseFloat(fmt.Sprintf("%v", row[3]), 64)
 	low, _ := strconv.ParseFloat(fmt.Sprintf("%v", row[4]), 64)
 
-	returnRate := (close - open) / open * 100
+	var prevClose float64
+	err := f.db.QueryRow("SELECT close FROM index_data WHERE code = ? AND trade_date < ? ORDER BY trade_date DESC LIMIT 1", code, tradeDate).Scan(&prevClose)
+	if err != nil {
+		prevClose = open
+	}
 
-	_, err := f.db.Exec(`
+	var returnRate float64
+	if prevClose != 0 {
+		returnRate = (close - prevClose) / prevClose * 100
+	}
+
+	_, err = f.db.Exec(`
 		INSERT OR REPLACE INTO index_data (code, trade_date, open, high, low, close, return_rate, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 	`, code, tradeDate, open, high, low, close, returnRate)
 	if err != nil {
 		slog.Error("failed to save index K-line", "code", code, "date", tradeDate, "error", err)
 	}
-}
-
-func (f *TencentFetcher) FetchQuote(code string) (map[string]string, error) {
-	body, err := f.fetchGBK(fmt.Sprintf("https://qt.gtimg.cn/q=%s", tencentCode(code)))
-	if err != nil {
-		return nil, err
-	}
-	parts := parseTencentQuote(string(body))
-	if parts == nil || len(parts) < 10 {
-		return nil, fmt.Errorf("invalid quote for %s", code)
-	}
-	return map[string]string{
-		"code":      code,
-		"name":      parts[1],
-		"price":     parts[3],
-		"prevClose": parts[4],
-		"open":      parts[5],
-		"volume":    parts[6],
-		"high":      parts[33],
-		"low":       parts[34],
-		"change":    parts[31],
-		"changePct": parts[32],
-	}, nil
 }
