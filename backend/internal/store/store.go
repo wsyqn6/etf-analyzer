@@ -12,9 +12,19 @@ func InitDB(db *sql.DB) error {
 	CREATE TABLE IF NOT EXISTS etfs (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		code TEXT UNIQUE NOT NULL,
+		symbol TEXT,
 		name TEXT NOT NULL,
+		name_en TEXT,
 		asset_type TEXT,
 		exchange TEXT,
+		region TEXT,
+		type TEXT,
+		listing_date TEXT,
+		total_shares REAL,
+		float_shares REAL,
+		tick_size REAL,
+		limit_up REAL,
+		limit_down REAL,
 		created_at TEXT DEFAULT CURRENT_TIMESTAMP,
 		updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 	);

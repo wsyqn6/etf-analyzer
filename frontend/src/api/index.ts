@@ -1,9 +1,17 @@
 export interface ETF {
   id: number
   code: string
+  symbol: string
   name: string
+  name_en: string
   asset_type: string
   exchange: string
+  region: string
+  type: string
+  listing_date: string
+  total_shares: number
+  float_shares: number
+  tick_size: number
   latest_price: number
 }
 

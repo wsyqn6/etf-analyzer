@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import SearchIcon from '@/components/SearchIcon.vue'
-import ArrowUpDownIcon from '@/components/ArrowUpDownIcon.vue'
 import { getETFList, type ETF } from '@/api'
 
 const etfs = ref<ETF[]>([])
@@ -9,44 +7,39 @@ const loading = ref(true)
 const searchQuery = ref('')
 const activeTab = ref('全部')
 const currentPage = ref(1)
-const pageSize = 20
-const sortBy = ref<'code' | 'name'>('code')
+const pageSize = 30
+type SortKey = keyof Pick<ETF, 'code' | 'name' | 'total_shares' | 'float_shares' | 'tick_size'>
+const sortBy = ref<SortKey>('code')
 const sortOrder = ref<'asc' | 'desc'>('asc')
 
 const tabs = ['全部', '股票', '债券', '商品', '跨境', '货币']
 
-const assetTypeMap: Record<string, string> = {
-  '股票': '股票',
-  '债券': '债券',
-  '商品': '商品',
-  '跨境': '跨境',
-  '货币': '货币',
-}
-
 const assetTypeColors: Record<string, string> = {
-  '股票': 'bg-green-100 text-green-700',
-  '债券': 'bg-yellow-100 text-yellow-700',
+  '股票': 'bg-emerald-100 text-emerald-700',
+  '债券': 'bg-amber-100 text-amber-700',
   '商品': 'bg-orange-100 text-orange-700',
   '跨境': 'bg-blue-100 text-blue-700',
   '货币': 'bg-purple-100 text-purple-700',
 }
 
-function assetTypeClass(type: string): string {
-  return assetTypeColors[type] || 'bg-gray-100 text-gray-700'
-}
+const typeCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const etf of etfs.value) {
+    counts[etf.asset_type] = (counts[etf.asset_type] || 0) + 1
+  }
+  return counts
+})
 
 const tabFiltered = computed(() => {
   if (activeTab.value === '全部') return etfs.value
-  return etfs.value.filter(etf => etf.asset_type === assetTypeMap[activeTab.value])
+  return etfs.value.filter(etf => etf.asset_type === activeTab.value)
 })
 
 const searched = computed(() => {
-  const query = searchQuery.value.toLowerCase().trim()
-  if (!query) return tabFiltered.value
+  const q = searchQuery.value.toLowerCase().trim()
+  if (!q) return tabFiltered.value
   return tabFiltered.value.filter(
-    (etf) =>
-      etf.code.toLowerCase().includes(query) ||
-      etf.name.toLowerCase().includes(query)
+    etf => etf.code.includes(q) || etf.name.toLowerCase().includes(q)
   )
 })
 
@@ -55,10 +48,10 @@ const sorted = computed(() => {
   arr.sort((a, b) => {
     const aVal = a[sortBy.value]
     const bVal = b[sortBy.value]
-    if (typeof aVal === 'string' && typeof bVal === 'string') {
-      return sortOrder.value === 'asc' ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal)
-    }
-    return sortOrder.value === 'asc' ? (aVal > bVal ? 1 : -1) : (aVal < bVal ? 1 : -1)
+    const cmp = typeof aVal === 'string'
+      ? aVal.localeCompare(bVal as string)
+      : (aVal as number) - (bVal as number)
+    return sortOrder.value === 'asc' ? cmp : -cmp
   })
   return arr
 })
@@ -77,15 +70,7 @@ function switchTab(tab: string) {
   currentPage.value = 1
 }
 
-function handleSearch() {
-  currentPage.value = 1
-}
-
-function handleKeydown(e: KeyboardEvent) {
-  if (e.key === 'Enter') handleSearch()
-}
-
-function toggleSort(key: 'code' | 'name') {
+function toggleSort(key: SortKey) {
   if (sortBy.value === key) {
     sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   } else {
@@ -98,6 +83,21 @@ function toggleSort(key: 'code' | 'name') {
 function goPage(page: number) {
   if (page < 1 || page > totalPages.value) return
   currentPage.value = page
+}
+
+function assetTypeClass(type: string): string {
+  return assetTypeColors[type] || 'bg-gray-100 text-gray-700'
+}
+
+function formatShares(shares: number): string {
+  if (!shares || shares <= 0) return '--'
+  if (shares >= 1e8) return (shares / 1e8).toFixed(2) + '亿'
+  if (shares >= 1e4) return (shares / 1e4).toFixed(2) + '万'
+  return shares.toFixed(0)
+}
+
+function formatDate(date: string): string {
+  return date || '--'
 }
 
 onMounted(async () => {
@@ -114,133 +114,114 @@ onMounted(async () => {
 
 <template>
   <div class="max-w-7xl mx-auto px-4 py-6">
-    <div class="flex items-center justify-between mb-4 animate-fade-in">
+    <!-- header -->
+    <div class="flex items-center justify-between mb-5">
       <div>
-        <h1 class="text-2xl font-bold text-text">ETF 列表</h1>
-        <p class="text-text-secondary mt-1">共 {{ sorted.length }} 只 ETF</p>
+        <h1 class="text-2xl font-bold text-slate-900">ETF 列表</h1>
+        <p class="text-sm text-slate-500 mt-0.5">
+          A股ETF · 共 {{ etfs.length }} 只
+          <span v-for="(count, type) in typeCounts" :key="type" class="ml-3">
+            {{ type }} <span class="font-mono text-slate-400">{{ count }}</span>
+          </span>
+        </p>
       </div>
-      <div class="flex gap-2">
-        <input
-          v-model="searchQuery"
-          @keydown="handleKeydown"
-          type="text"
-          placeholder="搜索代码或名称..."
-          class="pl-3 pr-4 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50 w-64 transition-smooth"
-        />
-        <button
-          @click="handleSearch"
-          class="flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary-hover transition-smooth"
-        >
-          <SearchIcon class="w-4 h-4" />
-          搜索
-        </button>
-      </div>
+      <input
+        v-model="searchQuery"
+        type="text"
+        placeholder="搜索代码或名称..."
+        class="w-64 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 placeholder-slate-400 transition"
+      />
     </div>
 
-    <div class="flex gap-1 mb-4 animate-fade-in">
+    <!-- tabs -->
+    <div class="flex gap-1 mb-4">
       <button
         v-for="tab in tabs"
         :key="tab"
         @click="switchTab(tab)"
-        class="px-4 py-2 rounded-lg text-sm font-medium transition-smooth"
+        class="px-3.5 py-1.5 rounded-lg text-sm font-medium transition"
         :class="activeTab === tab
-          ? 'bg-primary text-white'
-          : 'bg-card text-text-secondary hover:bg-gray-100 border border-border'"
-      >
-        {{ tab }}
-      </button>
+          ? 'bg-blue-600 text-white shadow-sm'
+          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200'"
+      >{{ tab }}</button>
     </div>
 
-    <div v-if="loading" class="flex justify-center py-12">
-      <div class="w-8 h-8 border-4 border-primary/20 border-t-primary rounded-full animate-spin"></div>
+    <!-- loading -->
+    <div v-if="loading" class="flex justify-center py-16">
+      <div class="w-7 h-7 border-[3px] border-blue-100 border-t-blue-500 rounded-full animate-spin"></div>
     </div>
 
-    <div v-else class="bg-card rounded-xl shadow-sm overflow-hidden animate-slide-up">
-      <table class="w-full">
-        <thead class="bg-gray-50 border-b border-border">
-          <tr>
-            <th
-              class="px-6 py-4 text-left text-sm font-semibold text-text-secondary cursor-pointer hover:text-text transition-smooth"
-              @click="toggleSort('code')"
-            >
-              <div class="flex items-center gap-2">
-                代码 <ArrowUpDownIcon class="w-4 h-4" />
-              </div>
-            </th>
-            <th
-              class="px-6 py-4 text-left text-sm font-semibold text-text-secondary cursor-pointer hover:text-text transition-smooth"
-              @click="toggleSort('name')"
-            >
-              <div class="flex items-center gap-2">
-                名称 <ArrowUpDownIcon class="w-4 h-4" />
-              </div>
-            </th>
-            <th class="px-6 py-4 text-center text-sm font-semibold text-text-secondary">类型</th>
-            <th class="px-6 py-4 text-center text-sm font-semibold text-text-secondary">交易所</th>
-            <th class="px-6 py-4 text-right text-sm font-semibold text-text-secondary">当前价格</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-border">
-          <tr
-            v-for="etf in pagedETFs"
-            :key="etf.code"
-            class="hover:bg-gray-50 transition-smooth cursor-pointer"
-          >
-            <td class="px-6 py-4 font-mono text-primary">{{ etf.code }}</td>
-            <td class="px-6 py-4 font-medium text-text">{{ etf.name }}</td>
-            <td class="px-6 py-4 text-center">
-              <span class="inline-block px-2 py-0.5 rounded text-xs font-medium"
-                :class="assetTypeClass(etf.asset_type)"
-              >{{ etf.asset_type }}</span>
-            </td>
-            <td class="px-6 py-4 text-center font-mono text-sm text-text-secondary">{{ etf.exchange }}</td>
-            <td class="px-6 py-4 text-right font-mono font-medium text-text">
-              {{ etf.latest_price > 0 ? etf.latest_price.toFixed(2) : '--' }}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <!-- empty -->
+    <div v-else-if="sorted.length === 0" class="text-center py-16 text-sm text-slate-400">
+      {{ searchQuery ? '无匹配结果' : '暂无数据' }}
     </div>
 
-    <div v-if="!loading && sorted.length === 0" class="text-center py-12 text-text-secondary">
-      暂无数据
+    <!-- table -->
+    <div v-else class="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+      <div class="overflow-x-auto">
+        <table class="w-full">
+          <thead>
+            <tr class="bg-slate-50 border-b border-slate-200">
+              <th @click="toggleSort('code')" class="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-800 select-none whitespace-nowrap w-[100px]">
+                <span class="inline-flex items-center gap-1">代码<span v-if="sortBy==='code'" class="text-blue-500 text-[10px]">{{ sortOrder==='asc' ? '↑' : '↓' }}</span></span>
+              </th>
+              <th @click="toggleSort('name')" class="px-3 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-800 select-none whitespace-nowrap">
+                <span class="inline-flex items-center gap-1">名称<span v-if="sortBy==='name'" class="text-blue-500 text-[10px]">{{ sortOrder==='asc' ? '↑' : '↓' }}</span></span>
+              </th>
+              <th class="px-3 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[50px]">类型</th>
+              <th class="px-3 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[60px]">交易所</th>
+              <th class="px-3 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[85px]">上市日期</th>
+              <th @click="toggleSort('total_shares')" class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-800 select-none whitespace-nowrap w-[80px]">
+                <span class="inline-flex items-center gap-1">总规模<span v-if="sortBy==='total_shares'" class="text-blue-500 text-[10px]">{{ sortOrder==='asc' ? '↑' : '↓' }}</span></span>
+              </th>
+              <th @click="toggleSort('float_shares')" class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-800 select-none whitespace-nowrap w-[80px]">
+                <span class="inline-flex items-center gap-1">流通规模<span v-if="sortBy==='float_shares'" class="text-blue-500 text-[10px]">{{ sortOrder==='asc' ? '↑' : '↓' }}</span></span>
+              </th>
+              <th @click="toggleSort('tick_size')" class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-800 select-none whitespace-nowrap w-[65px]">
+                <span class="inline-flex items-center gap-1">最小变动<span v-if="sortBy==='tick_size'" class="text-blue-500 text-[10px]">{{ sortOrder==='asc' ? '↑' : '↓' }}</span></span>
+              </th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[70px]">最新价</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr v-for="etf in pagedETFs" :key="etf.code" class="hover:bg-blue-50/40 transition">
+              <td class="px-3 py-2.5 whitespace-nowrap">
+                <div class="font-mono text-sm text-blue-600">{{ etf.code }}</div>
+                <div class="font-mono text-[10px] text-slate-400 leading-tight">{{ etf.symbol }}</div>
+              </td>
+              <td class="px-3 py-2.5 whitespace-nowrap">
+                <div class="text-sm font-medium text-slate-900">{{ etf.name }}</div>
+                <div v-if="etf.name_en" class="text-[10px] text-slate-400 leading-tight">{{ etf.name_en }}</div>
+              </td>
+              <td class="px-3 py-2.5 text-center whitespace-nowrap">
+                <span class="inline-block px-1.5 py-0.5 rounded text-[11px] font-medium leading-tight"
+                  :class="assetTypeClass(etf.asset_type)">{{ etf.asset_type }}</span>
+              </td>
+              <td class="px-3 py-2.5 text-center font-mono text-xs text-slate-400 whitespace-nowrap">{{ etf.exchange }}</td>
+              <td class="px-3 py-2.5 text-center font-mono text-xs text-slate-500 whitespace-nowrap">{{ formatDate(etf.listing_date) }}</td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm text-slate-600 tabular-nums whitespace-nowrap">{{ formatShares(etf.total_shares) }}</td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm text-slate-600 tabular-nums whitespace-nowrap">{{ formatShares(etf.float_shares) }}</td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm text-slate-600 tabular-nums whitespace-nowrap">{{ etf.tick_size > 0 ? etf.tick_size.toFixed(3) : '--' }}</td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                {{ etf.latest_price > 0 ? etf.latest_price.toFixed(3) : '--' }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
-    <div v-if="showPagination" class="flex items-center justify-center gap-2 mt-6 animate-fade-in">
-      <button
-        @click="goPage(currentPage - 1)"
-        :disabled="currentPage <= 1"
-        class="px-3 py-2 rounded-lg text-sm font-medium transition-smooth border border-border"
-        :class="currentPage <= 1 ? 'text-text-secondary opacity-50 cursor-not-allowed' : 'text-text hover:bg-gray-100'"
-      >
-        ◀ 上一页
-      </button>
-
-      <button
-        v-for="page in totalPages"
-        :key="page"
-        @click="goPage(page)"
-        v-show="
-          page === 1 ||
-          page === totalPages ||
-          Math.abs(page - currentPage) <= 2
-        "
-        class="w-10 h-10 rounded-lg text-sm font-medium transition-smooth"
-        :class="currentPage === page
-          ? 'bg-primary text-white'
-          : 'text-text-secondary hover:bg-gray-100 border border-border'"
-      >
-        {{ page }}
-      </button>
-
-      <button
-        @click="goPage(currentPage + 1)"
-        :disabled="currentPage >= totalPages"
-        class="px-3 py-2 rounded-lg text-sm font-medium transition-smooth border border-border"
-        :class="currentPage >= totalPages ? 'text-text-secondary opacity-50 cursor-not-allowed' : 'text-text hover:bg-gray-100'"
-      >
-        下一页 ▶
-      </button>
+    <!-- pagination -->
+    <div v-if="showPagination" class="flex items-center justify-center gap-1.5 mt-5">
+      <button @click="goPage(1)" :disabled="currentPage<=1"
+        class="px-3 py-1.5 text-xs rounded-lg border border-slate-200 transition disabled:opacity-30 disabled:cursor-not-allowed text-slate-600 hover:bg-slate-100">«</button>
+      <button v-for="p in totalPages" :key="p"
+        v-show="p===1 || p===totalPages || Math.abs(p-currentPage)<=2"
+        @click="goPage(p)"
+        class="w-8 h-8 text-xs rounded-lg font-medium transition"
+        :class="currentPage===p ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 border border-slate-200 hover:bg-slate-100'">{{ p }}</button>
+      <button @click="goPage(totalPages)" :disabled="currentPage>=totalPages"
+        class="px-3 py-1.5 text-xs rounded-lg border border-slate-200 transition disabled:opacity-30 disabled:cursor-not-allowed text-slate-600 hover:bg-slate-100">»</button>
     </div>
   </div>
 </template>

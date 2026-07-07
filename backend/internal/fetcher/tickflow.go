@@ -35,16 +35,23 @@ func NewTickFlowFetcher(db *sql.DB, apiKey string) *TickFlowFetcher {
 }
 
 type instrument struct {
-	Symbol   string                `json:"symbol"`
-	Code     string                `json:"code"`
-	Name     string                `json:"name"`
-	Exchange string                `json:"exchange"`
-	Ext      *instrumentExt        `json:"ext,omitempty"`
+	Symbol   string         `json:"symbol"`
+	Code     string         `json:"code"`
+	Name     string         `json:"name"`
+	Exchange string         `json:"exchange"`
+	Region   string         `json:"region"`
+	Type     string         `json:"type"`
+	Ext      *instrumentExt `json:"ext,omitempty"`
 }
 
 type instrumentExt struct {
 	ListingDate string  `json:"listing_date"`
 	TotalShares float64 `json:"total_shares"`
+	FloatShares float64 `json:"float_shares"`
+	NameEn      string  `json:"name_en"`
+	TickSize    float64 `json:"tick_size"`
+	LimitUp     float64 `json:"limit_up"`
+	LimitDown   float64 `json:"limit_down"`
 }
 
 type universeDetailResponse struct {
@@ -205,13 +212,32 @@ func (f *TickFlowFetcher) fetchAllInstrumentDetails(ctx context.Context) ([]inst
 	return all, nil
 }
 
-func (f *TickFlowFetcher) saveETF(code, name, assetType, exchange string) {
+func (f *TickFlowFetcher) saveETF(inst instrument, assetType string) {
+	ext := inst.Ext
+	listingDate := ""
+	totalShares := 0.0
+	floatShares := 0.0
+	nameEn := ""
+	tickSize := 0.0
+	limitUp := 0.0
+	limitDown := 0.0
+	if ext != nil {
+		listingDate = ext.ListingDate
+		totalShares = ext.TotalShares
+		floatShares = ext.FloatShares
+		nameEn = ext.NameEn
+		tickSize = ext.TickSize
+		limitUp = ext.LimitUp
+		limitDown = ext.LimitDown
+	}
 	_, err := f.db.Exec(`
-		INSERT OR REPLACE INTO etfs (code, name, asset_type, exchange, updated_at)
-		VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-	`, code, name, assetType, exchange)
+		INSERT OR REPLACE INTO etfs (code, symbol, name, name_en, asset_type, exchange, region, type,
+			listing_date, total_shares, float_shares, tick_size, limit_up, limit_down, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+	`, inst.Code, inst.Symbol, inst.Name, nameEn, assetType, inst.Exchange, inst.Region, inst.Type,
+		listingDate, totalShares, floatShares, tickSize, limitUp, limitDown)
 	if err != nil {
-		slog.Error("failed to save ETF", "code", code, "error", err)
+		slog.Error("failed to save ETF", "code", inst.Code, "error", err)
 	}
 }
 
@@ -241,7 +267,7 @@ func (f *TickFlowFetcher) FetchETFList(ctx context.Context, force bool) error {
 
 	for _, inst := range insts {
 		assetType := inferAssetType(inst.Name, inst.Code)
-		f.saveETF(inst.Code, inst.Name, assetType, inst.Exchange)
+		f.saveETF(inst, assetType)
 	}
 
 	slog.Info("fetched ETF list", "count", len(insts))
