@@ -359,9 +359,24 @@ func (f *TickFlowFetcher) saveETF(inst instrument, assetType string) {
 		limitDown = ext.LimitDown
 	}
 	_, err := f.db.Exec(`
-		INSERT OR REPLACE INTO etfs (code, symbol, name, name_en, asset_type, exchange, region, type,
+		INSERT INTO etfs (code, symbol, name, name_en, asset_type, exchange, region, type,
 			listing_date, total_shares, float_shares, tick_size, limit_up, limit_down, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(code) DO UPDATE SET
+			symbol = excluded.symbol,
+			name = excluded.name,
+			name_en = excluded.name_en,
+			asset_type = excluded.asset_type,
+			exchange = excluded.exchange,
+			region = excluded.region,
+			type = excluded.type,
+			listing_date = excluded.listing_date,
+			total_shares = excluded.total_shares,
+			float_shares = excluded.float_shares,
+			tick_size = excluded.tick_size,
+			limit_up = excluded.limit_up,
+			limit_down = excluded.limit_down,
+			updated_at = CURRENT_TIMESTAMP
 	`, inst.Code, inst.Symbol, inst.Name, nameEn, assetType, inst.Exchange, inst.Region, inst.Type,
 		listingDate, totalShares, floatShares, tickSize, limitUp, limitDown)
 	if err != nil {

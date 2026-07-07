@@ -9,9 +9,8 @@ etf-analyzer/
 ├── backend/
 │   ├── main.go              # HTTP server + 定时增量任务
 │   ├── cmd/fetch/main.go    # CLI: 全量历史数据拉取 (ETF列表 + quotes + klines)
-│   ├── internal/
-│   │   ├── api/             # HTTP handlers
-│   │   ├── fetcher/         # TickFlow 数据获取
+│   │   │   ├── api/             # HTTP handlers
+│   │   ├── fetcher/         # TickFlow + EastMoney 数据获取
 │   │   ├── scheduler/       # 定时增量任务
 │   │   └── store/           # DB schema + 查询
 │   └── .env                 # TICKFLOW_API_KEY (gitignored)
@@ -21,7 +20,7 @@ etf-analyzer/
 ```
 
 ## Schema
-- `etfs`: code, symbol, name, name_en, asset_type, exchange, region, type, listing_date, total_shares, float_shares, tick_size, limit_up, limit_down
+- `etfs`: code, symbol, name, name_en, asset_type, exchange, region, type, listing_date, total_shares, float_shares, tick_size, limit_up, limit_down, tracking_index, management_fee, custodian_fee
 - `quotes`: etf_code, trade_date, last_price, prev_close, open, high, low, change_pct, change_amt, amplitude, volume, amount, turnover, ts
 - `klines`: etf_code, trade_date, open, high, low, close, volume, amount (UNIQUE: etf_code + trade_date)
 - `etf_refs`: etf_code + week_start_close, month_start_close, year_start_close, inception_close, ma5/20/60, high/low_52w
@@ -35,6 +34,9 @@ go run ./cmd/fetch -skip-quotes    # 只拉 klines
 go run ./cmd/fetch -force-klines   # 重拉全部 klines
 go run ./cmd/fetch -skip-klines    # 只拉 quotes
 go run ./cmd/fetch -db ../data/etf.db
+go run ./cmd/fetch-funds          # 爬费率 + 跟踪标的 (东方财富)
+go run ./cmd/fetch-funds -code 510050  # 指定单只
+go run ./cmd/fetch-funds -db ../data/etf.db
 ```
 
 ## Scheduler (main.go 启动时自动运行)

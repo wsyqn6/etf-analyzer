@@ -25,6 +25,9 @@ func InitDB(db *sql.DB) error {
 		tick_size REAL,
 		limit_up REAL,
 		limit_down REAL,
+		tracking_index TEXT,
+		management_fee REAL,
+		custodian_fee REAL,
 		created_at TEXT DEFAULT CURRENT_TIMESTAMP,
 		updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 	);
@@ -128,6 +131,17 @@ func GetAllETFSymbols(db *sql.DB) ([]string, error) {
 		symbols = append(symbols, s)
 	}
 	return symbols, rows.Err()
+}
+
+func UpsertETFFundData(db *sql.DB, code, trackingIndex string, managementFee, custodianFee float64) error {
+	_, err := db.Exec(`
+		UPDATE etfs SET tracking_index = ?, management_fee = ?, custodian_fee = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE code = ?
+	`, trackingIndex, managementFee, custodianFee, code)
+	if err != nil {
+		slog.Error("failed to upsert etf fund data", "code", code, "error", err)
+	}
+	return err
 }
 
 func UpdateFetchMeta(db *sql.DB, dataType, status string) {
