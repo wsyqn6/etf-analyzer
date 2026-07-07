@@ -100,6 +100,19 @@ function formatDate(date: string): string {
   return date || '--'
 }
 
+function changeColor(val: number): string {
+  if (val > 0) return 'text-red-500'
+  if (val < 0) return 'text-green-500'
+  return 'text-slate-600'
+}
+
+function formatVolume(v: number): string {
+  if (!v || v <= 0) return '--'
+  if (v >= 1e8) return (v / 1e8).toFixed(2) + '亿'
+  if (v >= 1e4) return (v / 1e4).toFixed(2) + '万'
+  return v.toFixed(0)
+}
+
 onMounted(async () => {
   loading.value = true
   try {
@@ -180,7 +193,13 @@ onMounted(async () => {
               <th @click="toggleSort('tick_size')" class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 cursor-pointer hover:text-slate-800 select-none whitespace-nowrap w-[65px]">
                 <span class="inline-flex items-center gap-1">最小变动<span v-if="sortBy==='tick_size'" class="text-blue-500 text-[10px]">{{ sortOrder==='asc' ? '↑' : '↓' }}</span></span>
               </th>
-              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[70px]">最新价</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[65px]">最新价</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[65px]">涨跌幅</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[60px]">周涨跌</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[60px]">月涨跌</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[60px]">年涨跌</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[60px]">振幅</th>
+              <th class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500 whitespace-nowrap w-[70px]">成交量</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -204,6 +223,24 @@ onMounted(async () => {
               <td class="px-3 py-2.5 text-right font-mono text-sm text-slate-600 tabular-nums whitespace-nowrap">{{ etf.tick_size > 0 ? etf.tick_size.toFixed(3) : '--' }}</td>
               <td class="px-3 py-2.5 text-right font-mono text-sm font-medium text-slate-900 tabular-nums whitespace-nowrap">
                 {{ etf.latest_price > 0 ? etf.latest_price.toFixed(3) : '--' }}
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm tabular-nums whitespace-nowrap" :class="changeColor(etf.change_pct)">
+                {{ etf.change_pct !== 0 ? (etf.change_pct > 0 ? '+' : '') + (etf.change_pct * 100).toFixed(2) + '%' : '--' }}
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm tabular-nums whitespace-nowrap" :class="changeColor(etf.wtd_chg)">
+                {{ etf.wtd_chg !== 0 ? (etf.wtd_chg > 0 ? '+' : '') + (etf.wtd_chg * 100).toFixed(2) + '%' : '--' }}
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm tabular-nums whitespace-nowrap" :class="changeColor(etf.mtd_chg)">
+                {{ etf.mtd_chg !== 0 ? (etf.mtd_chg > 0 ? '+' : '') + (etf.mtd_chg * 100).toFixed(2) + '%' : '--' }}
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm tabular-nums whitespace-nowrap" :class="changeColor(etf.ytd_chg)">
+                {{ etf.ytd_chg !== 0 ? (etf.ytd_chg > 0 ? '+' : '') + (etf.ytd_chg * 100).toFixed(2) + '%' : '--' }}
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm text-slate-600 tabular-nums whitespace-nowrap">
+                {{ etf.amplitude > 0 ? (etf.amplitude * 100).toFixed(2) + '%' : '--' }}
+              </td>
+              <td class="px-3 py-2.5 text-right font-mono text-sm text-slate-600 tabular-nums whitespace-nowrap">
+                {{ etf.volume > 0 ? formatVolume(etf.volume) : '--' }}
               </td>
             </tr>
           </tbody>

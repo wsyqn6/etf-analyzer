@@ -8,8 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-type Price struct {
-	ID        int     `json:"id"`
+type KLine struct {
 	ETFCode   string  `json:"etf_code"`
 	TradeDate string  `json:"trade_date"`
 	Open      float64 `json:"open"`
@@ -17,36 +16,44 @@ type Price struct {
 	Low       float64 `json:"low"`
 	Close     float64 `json:"close"`
 	Volume    int64   `json:"volume"`
-	Turnover  float64 `json:"turnover"`
+	Amount    float64 `json:"amount"`
 }
 
-type PriceHandler struct {
+type KLineHandler struct {
 	db *sql.DB
 }
 
-func NewPriceHandler(db *sql.DB) *PriceHandler {
-	return &PriceHandler{db: db}
+func NewKLineHandler(db *sql.DB) *KLineHandler {
+	return &KLineHandler{db: db}
 }
 
-func (h *PriceHandler) Get(w http.ResponseWriter, r *http.Request) {
+func (h *KLineHandler) Get(w http.ResponseWriter, r *http.Request) {
 	code := chi.URLParam(r, "code")
-	rows, err := h.db.Query("SELECT id, etf_code, trade_date, open, high, low, close, volume, turnover FROM prices WHERE etf_code = ? ORDER BY trade_date DESC LIMIT 100", code)
+	limit := r.URL.Query().Get("limit")
+
+	if limit == "" {
+		limit = "120"
+	}
+
+	rows, err := h.db.Query(`
+		SELECT etf_code, trade_date, open, high, low, close, volume, amount
+		FROM klines WHERE etf_code = ? ORDER BY trade_date DESC LIMIT `+limit, code)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	defer rows.Close()
 
-	var prices []Price
+	var klines []KLine
 	for rows.Next() {
-		var p Price
-		if err := rows.Scan(&p.ID, &p.ETFCode, &p.TradeDate, &p.Open, &p.High, &p.Low, &p.Close, &p.Volume, &p.Turnover); err != nil {
+		var k KLine
+		if err := rows.Scan(&k.ETFCode, &k.TradeDate, &k.Open, &k.High, &k.Low, &k.Close, &k.Volume, &k.Amount); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		prices = append(prices, p)
+		klines = append(klines, k)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(prices)
+	json.NewEncoder(w).Encode(klines)
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/wsyqn6/etf-analyzer/internal/fetcher"
 	"github.com/wsyqn6/etf-analyzer/internal/store"
@@ -39,10 +40,18 @@ func (s *Scheduler) Start() {
 	s.running = true
 	s.mu.Unlock()
 
-	s.wg.Add(1)
+	s.wg.Add(3)
 	go func() {
 		defer s.wg.Done()
 		s.runFetchETFList()
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.runFetchQuotes()
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.runFetchKLines()
 	}()
 
 	slog.Info("scheduler started")
@@ -71,4 +80,73 @@ func (s *Scheduler) runFetchETFList() {
 	}
 	store.UpdateFetchMeta(s.db, "etf_list", "success")
 	slog.Info("scheduler: ETF list fetched")
+}
+
+func (s *Scheduler) runFetchQuotes() {
+	delay := 10 * time.Second
+	interval := 30 * time.Minute
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-timer.C:
+			now := time.Now()
+			hour := now.Hour()
+			// only fetch during trading hours (9:00-15:30)
+			if hour < 9 || (hour == 15 && now.Minute() > 30) || hour > 15 {
+				timer.Reset(interval)
+				continue
+			}
+
+			slog.Info("scheduler: fetching quotes")
+			f := fetcher.NewTickFlowFetcher(s.db, s.apiKey)
+			if err := f.FetchQuotes(s.ctx); err != nil {
+				slog.Error("scheduler: failed to fetch quotes", "error", err)
+			} else {
+				store.UpdateFetchMeta(s.db, "quotes", "success")
+				slog.Info("scheduler: quotes fetched")
+			}
+			timer.Reset(interval)
+		}
+	}
+}
+
+func (s *Scheduler) runFetchKLines() {
+	delay := 30 * time.Second
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-timer.C:
+			now := time.Now()
+			marketClose := time.Date(now.Year(), now.Month(), now.Day(), 15, 30, 0, 0, now.Location())
+
+			if now.Before(marketClose) {
+				next := marketClose.Add(time.Minute)
+				timer.Reset(time.Until(next))
+				continue
+			}
+
+			slog.Info("scheduler: fetching klines")
+			f := fetcher.NewTickFlowFetcher(s.db, s.apiKey)
+			count, err := f.FetchAllKLines(s.ctx, true)
+			if err != nil {
+				slog.Error("scheduler: failed to fetch klines", "error", err)
+			} else {
+				store.UpdateFetchMeta(s.db, "klines", "success")
+				store.RefreshETFRefs(s.db)
+				slog.Info("scheduler: klines fetched", "count", count)
+			}
+
+			timer.Reset(24 * time.Hour)
+		}
+	}
 }

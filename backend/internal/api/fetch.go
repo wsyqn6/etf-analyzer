@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wsyqn6/etf-analyzer/internal/fetcher"
@@ -34,8 +35,47 @@ func (h *FetchHandler) FetchETFs(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"status": "success"})
 }
 
-func (h *FetchHandler) FetchPrices(w http.ResponseWriter, r *http.Request) {
-	http.Error(w, "not implemented (step 2: TickFlow klines)", http.StatusNotImplemented)
+func (h *FetchHandler) FetchQuotes(w http.ResponseWriter, r *http.Request) {
+	f := fetcher.NewTickFlowFetcher(h.db, h.apiKey)
+	if err := f.FetchQuotes(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	store.UpdateFetchMeta(h.db, "quotes", "success")
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "success"})
+}
+
+func (h *FetchHandler) FetchKLines(w http.ResponseWriter, r *http.Request) {
+	incrementalStr := r.URL.Query().Get("incremental")
+	incremental := true
+	if incrementalStr == "" {
+		incremental = true
+	} else {
+		var err error
+		incremental, err = strconv.ParseBool(incrementalStr)
+		if err != nil {
+			incremental = true
+		}
+	}
+
+	f := fetcher.NewTickFlowFetcher(h.db, h.apiKey)
+	count, err := f.FetchAllKLines(r.Context(), incremental)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	store.UpdateFetchMeta(h.db, "klines", "success")
+	store.RefreshETFRefs(h.db)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status": "success",
+		"count":  count,
+	})
 }
 
 func (h *FetchHandler) GetFetchMeta(w http.ResponseWriter, r *http.Request) {

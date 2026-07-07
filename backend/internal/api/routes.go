@@ -30,11 +30,13 @@ func RegisterRoutes(r *chi.Mux, db *sql.DB, apiKey string) {
 	r.Get("/api/etfs", etfHandler.List)
 	r.Get("/api/etfs/{code}", etfHandler.Get)
 
-	priceHandler := NewPriceHandler(db)
-	r.Get("/api/prices/{code}", priceHandler.Get)
+	klineHandler := NewKLineHandler(db)
+	r.Get("/api/klines/{code}", klineHandler.Get)
 
 	fetchHandler := NewFetchHandler(db, apiKey)
 	r.Post("/api/fetch/etfs", fetchHandler.FetchETFs)
-	r.Post("/api/fetch/prices", fetchHandler.FetchPrices)
+	r.Post("/api/fetch/quotes", fetchHandler.FetchQuotes)
+	r.Post("/api/fetch/klines", fetchHandler.FetchKLines)
 	r.Get("/api/fetch/meta", fetchHandler.GetFetchMeta)
+	r.Get("/api/fetch/meta/{type}", fetchHandler.GetFetchMeta)
 }
