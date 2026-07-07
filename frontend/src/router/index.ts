@@ -1,6 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import ETFList from '@/views/ETFList.vue'
-import ETFCompare from '@/views/ETFCompare.vue'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -9,11 +8,6 @@ const router = createRouter({
       path: '/',
       name: 'ETFList',
       component: ETFList,
-    },
-    {
-      path: '/compare',
-      name: 'ETFCompare',
-      component: ETFCompare,
     },
   ],
 })

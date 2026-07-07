@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, RouterView } from 'vue-router'
 import TrendingUpIcon from '@/components/TrendingUpIcon.vue'
-import BarChartIcon from '@/components/BarChartIcon.vue'
 import MenuIcon from '@/components/MenuIcon.vue'
 import XIcon from '@/components/XIcon.vue'
 import { ref } from 'vue'
@@ -10,7 +9,6 @@ const mobileMenuOpen = ref(false)
 
 const navItems = [
   { name: 'ETF列表', path: '/', icon: TrendingUpIcon },
-  { name: '对比分析', path: '/compare', icon: BarChartIcon },
 ]
 </script>
 

@@ -2,8 +2,6 @@
 import { ref, computed, onMounted } from 'vue'
 import SearchIcon from '@/components/SearchIcon.vue'
 import ArrowUpDownIcon from '@/components/ArrowUpDownIcon.vue'
-import TrendingUpIcon from '@/components/TrendingUpIcon.vue'
-import DollarSignIcon from '@/components/DollarSignIcon.vue'
 import { getETFList, type ETF } from '@/api'
 
 const etfs = ref<ETF[]>([])
@@ -12,7 +10,7 @@ const searchQuery = ref('')
 const activeTab = ref('全部')
 const currentPage = ref(1)
 const pageSize = 20
-const sortBy = ref<'code' | 'fee_ratio'>('code')
+const sortBy = ref<'code' | 'name'>('code')
 const sortOrder = ref<'asc' | 'desc'>('asc')
 
 const tabs = ['全部', '股票', '债券', '商品', '跨境', '货币']
@@ -23,6 +21,18 @@ const assetTypeMap: Record<string, string> = {
   '商品': '商品',
   '跨境': '跨境',
   '货币': '货币',
+}
+
+const assetTypeColors: Record<string, string> = {
+  '股票': 'bg-green-100 text-green-700',
+  '债券': 'bg-yellow-100 text-yellow-700',
+  '商品': 'bg-orange-100 text-orange-700',
+  '跨境': 'bg-blue-100 text-blue-700',
+  '货币': 'bg-purple-100 text-purple-700',
+}
+
+function assetTypeClass(type: string): string {
+  return assetTypeColors[type] || 'bg-gray-100 text-gray-700'
 }
 
 const tabFiltered = computed(() => {
@@ -36,8 +46,7 @@ const searched = computed(() => {
   return tabFiltered.value.filter(
     (etf) =>
       etf.code.toLowerCase().includes(query) ||
-      etf.name.toLowerCase().includes(query) ||
-      etf.index_name.toLowerCase().includes(query)
+      etf.name.toLowerCase().includes(query)
   )
 })
 
@@ -46,6 +55,9 @@ const sorted = computed(() => {
   arr.sort((a, b) => {
     const aVal = a[sortBy.value]
     const bVal = b[sortBy.value]
+    if (typeof aVal === 'string' && typeof bVal === 'string') {
+      return sortOrder.value === 'asc' ? aVal.localeCompare(bVal) : bVal.localeCompare(aVal)
+    }
     return sortOrder.value === 'asc' ? (aVal > bVal ? 1 : -1) : (aVal < bVal ? 1 : -1)
   })
   return arr
@@ -73,7 +85,7 @@ function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter') handleSearch()
 }
 
-function toggleSort(key: 'code' | 'fee_ratio') {
+function toggleSort(key: 'code' | 'name') {
   if (sortBy.value === key) {
     sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
   } else {
@@ -86,10 +98,6 @@ function toggleSort(key: 'code' | 'fee_ratio') {
 function goPage(page: number) {
   if (page < 1 || page > totalPages.value) return
   currentPage.value = page
-}
-
-function formatFee(fee: number): string {
-  return (fee * 100).toFixed(2) + '%'
 }
 
 onMounted(async () => {
@@ -116,7 +124,7 @@ onMounted(async () => {
           v-model="searchQuery"
           @keydown="handleKeydown"
           type="text"
-          placeholder="搜索代码、名称或指数..."
+          placeholder="搜索代码或名称..."
           class="pl-3 pr-4 py-2 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50 w-64 transition-smooth"
         />
         <button
@@ -159,17 +167,16 @@ onMounted(async () => {
                 代码 <ArrowUpDownIcon class="w-4 h-4" />
               </div>
             </th>
-            <th class="px-6 py-4 text-left text-sm font-semibold text-text-secondary">名称</th>
-            <th class="px-6 py-4 text-left text-sm font-semibold text-text-secondary">跟踪指数</th>
             <th
               class="px-6 py-4 text-left text-sm font-semibold text-text-secondary cursor-pointer hover:text-text transition-smooth"
-              @click="toggleSort('fee_ratio')"
+              @click="toggleSort('name')"
             >
               <div class="flex items-center gap-2">
-                <DollarSignIcon class="w-4 h-4" /> 费率 <ArrowUpDownIcon class="w-4 h-4" />
+                名称 <ArrowUpDownIcon class="w-4 h-4" />
               </div>
             </th>
-            <th class="px-6 py-4 text-left text-sm font-semibold text-text-secondary">发行商</th>
+            <th class="px-6 py-4 text-center text-sm font-semibold text-text-secondary">类型</th>
+            <th class="px-6 py-4 text-center text-sm font-semibold text-text-secondary">交易所</th>
             <th class="px-6 py-4 text-right text-sm font-semibold text-text-secondary">当前价格</th>
           </tr>
         </thead>
@@ -181,19 +188,12 @@ onMounted(async () => {
           >
             <td class="px-6 py-4 font-mono text-primary">{{ etf.code }}</td>
             <td class="px-6 py-4 font-medium text-text">{{ etf.name }}</td>
-            <td class="px-6 py-4 text-text-secondary">{{ etf.index_name }}</td>
-            <td class="px-6 py-4">
-              <span class="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium"
-                :class="etf.fee_ratio < 0.01 ? 'bg-green-100 text-green-700' : 'bg-orange-100 text-orange-700'"
-              >
-                <TrendingUpIcon class="w-3 h-3" />
-                {{ formatFee(etf.fee_ratio) }}
-              </span>
-              <div class="mt-1 text-xs text-text-secondary">
-                管{{ formatFee(etf.management_fee) }} / 托{{ formatFee(etf.custody_fee) }}
-              </div>
+            <td class="px-6 py-4 text-center">
+              <span class="inline-block px-2 py-0.5 rounded text-xs font-medium"
+                :class="assetTypeClass(etf.asset_type)"
+              >{{ etf.asset_type }}</span>
             </td>
-            <td class="px-6 py-4 text-text-secondary">{{ etf.issuer }}</td>
+            <td class="px-6 py-4 text-center font-mono text-sm text-text-secondary">{{ etf.exchange }}</td>
             <td class="px-6 py-4 text-right font-mono font-medium text-text">
               {{ etf.latest_price > 0 ? etf.latest_price.toFixed(2) : '--' }}
             </td>

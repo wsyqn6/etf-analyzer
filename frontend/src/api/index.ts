@@ -2,16 +2,8 @@ export interface ETF {
   id: number
   code: string
   name: string
-  index_code: string
-  index_name: string
-  fee_ratio: number
-  management_fee: number
-  custody_fee: number
-  creation_amount: number
-  scale: number
-  listed_date: string
-  issuer: string
   asset_type: string
+  exchange: string
   latest_price: number
 }
 
@@ -25,14 +17,6 @@ export interface Price {
   close: number
   volume: number
   turnover: number
-  nav: number
-}
-
-export interface CompareData {
-  etf_code: string
-  trade_date: string
-  etf_close: number
-  index_close: number
 }
 
 const baseURL = 'http://localhost:8080/api'
@@ -53,14 +37,6 @@ export async function getETFByCode(code: string): Promise<ETF> {
   return fetchJSON(`/etfs/${code}`)
 }
 
-export async function getETFsByIndex(indexCode: string): Promise<ETF[]> {
-  return fetchJSON(`/etfs/index/${indexCode}`)
-}
-
 export async function getPrices(code: string): Promise<Price[]> {
   return fetchJSON(`/prices/${code}`)
-}
-
-export async function getCompareData(code: string): Promise<CompareData[]> {
-  return fetchJSON(`/prices/${code}/compare`)
 }
