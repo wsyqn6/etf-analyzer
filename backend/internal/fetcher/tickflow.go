@@ -29,7 +29,7 @@ type TickFlowFetcher struct {
 func NewTickFlowFetcher(db *sql.DB, apiKey string) *TickFlowFetcher {
 	return &TickFlowFetcher{
 		db:     db,
-		client: &http.Client{Timeout: 60 * time.Second},
+		client: &http.Client{Timeout: 120 * time.Second},
 		apiKey: apiKey,
 	}
 }
@@ -69,6 +69,52 @@ type instrumentsRequest struct {
 
 type instrumentsResponse struct {
 	Data []instrument `json:"data"`
+}
+
+type quoteResponse struct {
+	Data []quoteData `json:"data"`
+}
+
+type quoteData struct {
+	Symbol    string    `json:"symbol"`
+	LastPrice float64   `json:"last_price"`
+	PrevClose float64   `json:"prev_close"`
+	Open      float64   `json:"open"`
+	High      float64   `json:"high"`
+	Low       float64   `json:"low"`
+	Volume    int64     `json:"volume"`
+	Amount    float64   `json:"amount"`
+	Timestamp int64     `json:"timestamp"`
+	Session   string    `json:"session"`
+	Ext       *quoteExt `json:"ext,omitempty"`
+}
+
+type quoteExt struct {
+	Amplitude    float64 `json:"amplitude"`
+	ChangeAmount float64 `json:"change_amount"`
+	ChangePct    float64 `json:"change_pct"`
+	Name         string  `json:"name"`
+	TurnoverRate float64 `json:"turnover_rate"`
+}
+
+type klinesResponse struct {
+	Data klinesData `json:"data"`
+}
+
+type klinesData struct {
+	Symbol string      `json:"symbol"`
+	Period string      `json:"period"`
+	Klines []klineItem `json:"klines"`
+}
+
+type klineItem struct {
+	Timestamp int64   `json:"timestamp"`
+	Open      float64 `json:"open"`
+	High      float64 `json:"high"`
+	Low       float64 `json:"low"`
+	Close     float64 `json:"close"`
+	Volume    int64   `json:"volume"`
+	Amount    float64 `json:"amount"`
 }
 
 func inferAssetType(name, code string) string {
@@ -272,4 +318,195 @@ func (f *TickFlowFetcher) FetchETFList(ctx context.Context, force bool) error {
 
 	slog.Info("fetched ETF list", "count", len(insts))
 	return nil
+}
+
+const maxQuoteBatch = 5
+
+func (f *TickFlowFetcher) fetchQuotesBatch(ctx context.Context, batch []string) ([]quoteData, error) {
+	body, err := f.doPost(ctx, tickFlowBaseURL+"/quotes", map[string]any{"symbols": batch})
+	if err != nil {
+		return nil, err
+	}
+	var resp quoteResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("parse quotes: %w", err)
+	}
+	return resp.Data, nil
+}
+
+func (f *TickFlowFetcher) FetchQuotes(ctx context.Context) error {
+	slog.Info("fetching quotes from TickFlow")
+	symbols, err := store.GetAllETFSymbols(f.db)
+	if err != nil {
+		return fmt.Errorf("get symbols: %w", err)
+	}
+	if len(symbols) == 0 {
+		slog.Warn("no ETF symbols found, skipping quotes")
+		return nil
+	}
+
+	tradeDate := time.Now().Format("2006-01-02")
+	total := 0
+
+	for i := 0; i < len(symbols); i += maxQuoteBatch {
+		end := i + maxQuoteBatch
+		if end > len(symbols) {
+			end = len(symbols)
+		}
+		batch := symbols[i:end]
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		quotes, err := f.fetchQuotesBatch(ctx, batch)
+		if err != nil {
+			slog.Warn("quotes batch failed", "batch", fmt.Sprintf("%d-%d", i, end), "error", err)
+			continue
+		}
+
+		for _, q := range quotes {
+			code := extractCode(q.Symbol)
+			if code == "" {
+				continue
+			}
+			amplitude := 0.0
+			changeAmt := 0.0
+			changePct := 0.0
+			turnover := 0.0
+			if q.Ext != nil {
+				amplitude = q.Ext.Amplitude
+				changeAmt = q.Ext.ChangeAmount
+				changePct = q.Ext.ChangePct
+				turnover = q.Ext.TurnoverRate
+			}
+
+			_, err := f.db.Exec(`
+				INSERT OR REPLACE INTO quotes (etf_code, trade_date, last_price, prev_close, open, high, low,
+					change_pct, change_amt, amplitude, volume, amount, turnover, ts, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+			`, code, tradeDate, q.LastPrice, q.PrevClose, q.Open, q.High, q.Low,
+				changePct, changeAmt, amplitude, q.Volume, q.Amount, turnover, q.Timestamp)
+			if err != nil {
+				slog.Error("failed to upsert quote", "code", code, "error", err)
+			}
+		}
+		total += len(quotes)
+	}
+
+	slog.Info("quotes fetched", "total", total)
+	return nil
+}
+
+func extractCode(symbol string) string {
+	parts := strings.Split(symbol, "_")
+	return parts[len(parts)-1]
+}
+
+func (f *TickFlowFetcher) FetchKLines(ctx context.Context, symbol string, startTime int64) error {
+	url := fmt.Sprintf("%s/klines?symbol=%s&period=1d&count=10000", tickFlowBaseURL, symbol)
+	if startTime > 0 {
+		url += fmt.Sprintf("&start_time=%d", startTime)
+	}
+
+	body, err := f.doGet(ctx, url)
+	if err != nil {
+		return fmt.Errorf("fetch klines for %s: %w", symbol, err)
+	}
+
+	var resp klinesResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("parse klines for %s: %w", symbol, err)
+	}
+
+	code := extractCode(symbol)
+	if code == "" || len(resp.Data.Klines) == 0 {
+		return nil
+	}
+
+	tx, err := f.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`
+		INSERT OR IGNORE INTO klines (etf_code, trade_date, open, high, low, close, volume, amount)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	inserted := 0
+	for _, k := range resp.Data.Klines {
+		tradeDate := msToDate(k.Timestamp)
+		if tradeDate == "" {
+			continue
+		}
+		_, err := stmt.Exec(code, tradeDate, k.Open, k.High, k.Low, k.Close, k.Volume, k.Amount)
+		if err != nil {
+			slog.Error("failed to insert kline", "code", code, "date", tradeDate, "error", err)
+			continue
+		}
+		inserted++
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit klines for %s: %w", symbol, err)
+	}
+
+	slog.Info("klines fetched", "symbol", symbol, "inserted", inserted)
+	return nil
+}
+
+func (f *TickFlowFetcher) FetchAllKLines(ctx context.Context, incremental bool) (int, error) {
+	symbols, err := store.GetAllETFSymbols(f.db)
+	if err != nil {
+		return 0, fmt.Errorf("get ETF symbols: %w", err)
+	}
+	if len(symbols) == 0 {
+		slog.Warn("no ETF symbols found")
+		return 0, nil
+	}
+
+	total := 0
+	for _, sym := range symbols {
+		select {
+		case <-ctx.Done():
+			return total, ctx.Err()
+		default:
+		}
+
+		code := extractCode(sym)
+		startTime := int64(0)
+		if incremental {
+			lastDate := store.GetLastKlineDate(f.db, code)
+			if lastDate != "" {
+				t, err := time.Parse("2006-01-02", lastDate)
+				if err == nil {
+					startTime = t.AddDate(0, 0, 1).UnixMilli()
+				}
+			}
+		}
+
+		if err := f.FetchKLines(ctx, sym, startTime); err != nil {
+			slog.Error("failed to fetch klines", "symbol", sym, "error", err)
+			continue
+		}
+		total++
+	}
+
+	slog.Info("all klines fetched", "count", total)
+	return total, nil
+}
+
+func msToDate(ms int64) string {
+	if ms == 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).Format("2006-01-02")
 }
