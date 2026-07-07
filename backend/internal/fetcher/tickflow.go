@@ -9,16 +9,38 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wsyqn6/etf-analyzer/internal/store"
+	"golang.org/x/time/rate"
 )
 
 const (
 	tickFlowBaseURL = "https://api.tickflow.org/v1"
 	batchSize       = 1000
 )
+
+var tickFlowLimiter = rate.NewLimiter(rate.Every(6*time.Second), 1)
+
+var retryAfterRe = regexp.MustCompile(`请\s*(\d+)\s*ms\s*后重试`)
+
+func parseRetryDelay(body []byte, resp *http.Response) time.Duration {
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if sec, err := strconv.Atoi(ra); err == nil {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	m := retryAfterRe.FindSubmatch(body)
+	if len(m) >= 2 {
+		if ms, err := strconv.Atoi(string(m[1])); err == nil {
+			return time.Duration(ms) * time.Millisecond
+		}
+	}
+	return 0
+}
 
 type TickFlowFetcher struct {
 	db     *sql.DB
@@ -117,6 +139,22 @@ type klineItem struct {
 	Amount    float64 `json:"amount"`
 }
 
+type klinesBatchResponse struct {
+	Data map[string]compactKlineData `json:"data"`
+}
+
+type compactKlineData struct {
+	Timestamp []int64   `json:"timestamp"`
+	Open      []float64 `json:"open"`
+	High      []float64 `json:"high"`
+	Low       []float64 `json:"low"`
+	Close     []float64 `json:"close"`
+	Volume    []int64   `json:"volume"`
+	Amount    []float64 `json:"amount"`
+}
+
+const klinesBatchSize = 50
+
 func inferAssetType(name, code string) string {
 	upper := strings.ToUpper(name)
 	if strings.Contains(upper, "黄金") || strings.Contains(upper, "金ETF") {
@@ -146,29 +184,51 @@ func inferAssetType(name, code string) string {
 }
 
 func (f *TickFlowFetcher) doGet(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-API-Key", f.apiKey)
-	req.Header.Set("User-Agent", "etf-analyzer/1.0")
+	var lastErr error
+	for range 3 {
+		if err := tickFlowLimiter.Wait(ctx); err != nil {
+			return nil, err
+		}
 
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("X-API-Key", f.apiKey)
+		req.Header.Set("User-Agent", "etf-analyzer/1.0")
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+		resp, err := f.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				delay := parseRetryDelay(body, resp)
+				if delay > 0 {
+					slog.Warn("rate limited, retrying", "url", url, "retry_after", delay)
+					select {
+					case <-time.After(delay):
+						lastErr = fmt.Errorf("tickflow GET %s: %s body=%s", url, resp.Status, string(body))
+						continue
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+			}
+			return nil, fmt.Errorf("tickflow GET %s: %s body=%s", url, resp.Status, string(body))
+		}
+
+		return body, nil
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tickflow GET %s: %s body=%s", url, resp.Status, string(body))
-	}
-
-	return body, nil
+	return nil, fmt.Errorf("tickflow GET %s: max retries exceeded: %w", url, lastErr)
 }
 
 func (f *TickFlowFetcher) doPost(ctx context.Context, url string, payload any) ([]byte, error) {
@@ -177,30 +237,52 @@ func (f *TickFlowFetcher) doPost(ctx context.Context, url string, payload any) (
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-API-Key", f.apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "etf-analyzer/1.0")
+	var lastErr error
+	for range 3 {
+		if err := tickFlowLimiter.Wait(ctx); err != nil {
+			return nil, err
+		}
 
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("X-API-Key", f.apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "etf-analyzer/1.0")
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+		resp, err := f.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				delay := parseRetryDelay(body, resp)
+				if delay > 0 {
+					slog.Warn("rate limited, retrying", "url", url, "retry_after", delay)
+					select {
+					case <-time.After(delay):
+						lastErr = fmt.Errorf("tickflow POST %s: %s body=%s", url, resp.Status, string(body))
+						continue
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+			}
+			return nil, fmt.Errorf("tickflow POST %s: %s body=%s", url, resp.Status, string(body))
+		}
+
+		return body, nil
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("tickflow POST %s: %s body=%s", url, resp.Status, string(body))
-	}
-
-	return body, nil
+	return nil, fmt.Errorf("tickflow POST %s: max retries exceeded: %w", url, lastErr)
 }
 
 func (f *TickFlowFetcher) fetchUniverseSymbols(ctx context.Context) ([]string, error) {
@@ -320,83 +402,53 @@ func (f *TickFlowFetcher) FetchETFList(ctx context.Context, force bool) error {
 	return nil
 }
 
-const maxQuoteBatch = 5
-
-func (f *TickFlowFetcher) fetchQuotesBatch(ctx context.Context, batch []string) ([]quoteData, error) {
-	body, err := f.doPost(ctx, tickFlowBaseURL+"/quotes", map[string]any{"symbols": batch})
-	if err != nil {
-		return nil, err
-	}
-	var resp quoteResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("parse quotes: %w", err)
-	}
-	return resp.Data, nil
-}
-
 func (f *TickFlowFetcher) FetchQuotes(ctx context.Context) error {
 	slog.Info("fetching quotes from TickFlow")
-	symbols, err := store.GetAllETFSymbols(f.db)
+
+	body, err := f.doPost(ctx, tickFlowBaseURL+"/quotes", map[string]any{
+		"universes": []string{"CN_ETF"},
+	})
 	if err != nil {
-		return fmt.Errorf("get symbols: %w", err)
+		return fmt.Errorf("fetch quotes: %w", err)
 	}
-	if len(symbols) == 0 {
-		slog.Warn("no ETF symbols found, skipping quotes")
-		return nil
+
+	var resp quoteResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("parse quotes: %w", err)
 	}
 
 	tradeDate := time.Now().Format("2006-01-02")
-	total := 0
-
-	for i := 0; i < len(symbols); i += maxQuoteBatch {
-		end := i + maxQuoteBatch
-		if end > len(symbols) {
-			end = len(symbols)
-		}
-		batch := symbols[i:end]
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		quotes, err := f.fetchQuotesBatch(ctx, batch)
-		if err != nil {
-			slog.Warn("quotes batch failed", "batch", fmt.Sprintf("%d-%d", i, end), "error", err)
+	saved := 0
+	for _, q := range resp.Data {
+		code := extractCode(q.Symbol)
+		if code == "" {
 			continue
 		}
-
-		for _, q := range quotes {
-			code := extractCode(q.Symbol)
-			if code == "" {
-				continue
-			}
-			amplitude := 0.0
-			changeAmt := 0.0
-			changePct := 0.0
-			turnover := 0.0
-			if q.Ext != nil {
-				amplitude = q.Ext.Amplitude
-				changeAmt = q.Ext.ChangeAmount
-				changePct = q.Ext.ChangePct
-				turnover = q.Ext.TurnoverRate
-			}
-
-			_, err := f.db.Exec(`
-				INSERT OR REPLACE INTO quotes (etf_code, trade_date, last_price, prev_close, open, high, low,
-					change_pct, change_amt, amplitude, volume, amount, turnover, ts, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-			`, code, tradeDate, q.LastPrice, q.PrevClose, q.Open, q.High, q.Low,
-				changePct, changeAmt, amplitude, q.Volume, q.Amount, turnover, q.Timestamp)
-			if err != nil {
-				slog.Error("failed to upsert quote", "code", code, "error", err)
-			}
+		amplitude := 0.0
+		changeAmt := 0.0
+		changePct := 0.0
+		turnover := 0.0
+		if q.Ext != nil {
+			amplitude = q.Ext.Amplitude
+			changeAmt = q.Ext.ChangeAmount
+			changePct = q.Ext.ChangePct
+			turnover = q.Ext.TurnoverRate
 		}
-		total += len(quotes)
+
+		_, err := f.db.Exec(`
+			INSERT OR REPLACE INTO quotes (etf_code, trade_date, last_price, prev_close, open, high, low,
+				change_pct, change_amt, amplitude, volume, amount, turnover, ts, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		`, code, tradeDate, q.LastPrice, q.PrevClose, q.Open, q.High, q.Low,
+			changePct, changeAmt, amplitude, q.Volume, q.Amount, turnover, q.Timestamp)
+		if err != nil {
+			slog.Error("failed to upsert quote", "code", code, "error", err)
+			continue
+		}
+		saved++
 	}
 
-	slog.Info("quotes fetched", "total", total)
+	slog.Info("quotes fetched", "saved", saved)
 	return nil
 }
 
@@ -463,6 +515,59 @@ func (f *TickFlowFetcher) FetchKLines(ctx context.Context, symbol string, startT
 	return nil
 }
 
+func (f *TickFlowFetcher) fetchKLinesBatch(ctx context.Context, symbols []string, startTime int64) error {
+	url := fmt.Sprintf("%s/klines/batch?symbols=%s&period=1d&count=10000",
+		tickFlowBaseURL, strings.Join(symbols, ","))
+	if startTime > 0 {
+		url += fmt.Sprintf("&start_time=%d", startTime)
+	}
+
+	body, err := f.doGet(ctx, url)
+	if err != nil {
+		return err
+	}
+
+	var resp klinesBatchResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fmt.Errorf("parse batch klines: %w", err)
+	}
+
+	tx, err := f.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`
+		INSERT OR IGNORE INTO klines (etf_code, trade_date, open, high, low, close, volume, amount)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for sym, kd := range resp.Data {
+		code := extractCode(sym)
+		if code == "" {
+			continue
+		}
+		for i := range kd.Timestamp {
+			tradeDate := msToDate(kd.Timestamp[i])
+			if tradeDate == "" {
+				continue
+			}
+			_, err := stmt.Exec(code, tradeDate, kd.Open[i], kd.High[i],
+				kd.Low[i], kd.Close[i], kd.Volume[i], kd.Amount[i])
+			if err != nil {
+				slog.Error("failed to insert kline", "code", code, "date", tradeDate, "error", err)
+			}
+		}
+	}
+
+	return tx.Commit()
+}
+
 func (f *TickFlowFetcher) FetchAllKLines(ctx context.Context, incremental bool) (int, error) {
 	symbols, err := store.GetAllETFSymbols(f.db)
 	if err != nil {
@@ -473,31 +578,42 @@ func (f *TickFlowFetcher) FetchAllKLines(ctx context.Context, incremental bool) 
 		return 0, nil
 	}
 
+	startTime := int64(0)
+	if incremental {
+		for _, sym := range symbols {
+			code := extractCode(sym)
+			lastDate := store.GetLastKlineDate(f.db, code)
+			if lastDate != "" {
+				t, err := time.Parse("2006-01-02", lastDate)
+				if err == nil {
+					st := t.AddDate(0, 0, 1).UnixMilli()
+					if startTime == 0 || st < startTime {
+						startTime = st
+					}
+				}
+			}
+		}
+	}
+
 	total := 0
-	for _, sym := range symbols {
+	for i := 0; i < len(symbols); i += klinesBatchSize {
+		end := i + klinesBatchSize
+		if end > len(symbols) {
+			end = len(symbols)
+		}
+		batch := symbols[i:end]
+
 		select {
 		case <-ctx.Done():
 			return total, ctx.Err()
 		default:
 		}
 
-		code := extractCode(sym)
-		startTime := int64(0)
-		if incremental {
-			lastDate := store.GetLastKlineDate(f.db, code)
-			if lastDate != "" {
-				t, err := time.Parse("2006-01-02", lastDate)
-				if err == nil {
-					startTime = t.AddDate(0, 0, 1).UnixMilli()
-				}
-			}
-		}
-
-		if err := f.FetchKLines(ctx, sym, startTime); err != nil {
-			slog.Error("failed to fetch klines", "symbol", sym, "error", err)
+		if err := f.fetchKLinesBatch(ctx, batch, startTime); err != nil {
+			slog.Error("failed to fetch klines batch", "batch", fmt.Sprintf("%d-%d", i, end), "error", err)
 			continue
 		}
-		total++
+		total += len(batch)
 	}
 
 	slog.Info("all klines fetched", "count", total)

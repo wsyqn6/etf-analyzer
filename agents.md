@@ -52,6 +52,8 @@ go run ./cmd/fetch -db ../data/etf.db
 - GET /api/klines/{code}[?limit=120]
 
 ## 注意
-- TickFlow API key 限制: quotes 每次最多 5 只标的 → 1555 ETFs → 311 请求/轮, ~30s
-- 日K 无此限制 (一次 10000 根)
+- TickFlow API 速率限制: 10 req/min (付费账户可能更高)
+- Quotes: 使用 `universes: ["CN_ETF"]` 单次请求获取所有 ETF 实时行情, 不再分批
+- Klines: 使用 `/v1/klines/batch` 批量接口, 每批 50 只标的, 列式数据格式 (CompactKlineData)
+- 请求内置 rate limiter (10 req/min) + 429 自动重试 (解析 body 中 `请 Xms 后重试` 或 Retry-After)
 - ETF 资产类型从名称关键词推断, 非 TickFlow 字段
